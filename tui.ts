@@ -22,7 +22,11 @@ import { basename, dirname, join } from "node:path"
  */
 
 /** Must match STATUS_PATH / STATUS_VERSION in tinfoil.ts. */
-const STATUS_PATH = join(homedir(), ".tinfoil", "opencode-status.json")
+const STATUS_PATH = join(
+  process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"),
+  "opencode",
+  "tinfoil-status.json",
+)
 const STATUS_VERSION = 2
 
 /**

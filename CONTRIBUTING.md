@@ -56,7 +56,9 @@ and the status heartbeat. OpenCode 1.x also creates instances for catalog lookup
 these must not overwrite the active connection's verdict.
 
 The TUI half never verifies anything itself. The server half publishes its
-verdict to `~/.tinfoil/opencode-status.json` and the TUI half renders that.
+verdict to `tinfoil-status.json` in opencode's state directory
+(`$XDG_STATE_HOME/opencode`, by default `~/.local/state/opencode`) and the TUI
+half renders that.
 Verifying separately in the TUI would be a second opinion that could disagree
 with the one being enforced, and a sidebar claiming "verified" while the guard
 fails closed is worse than no sidebar.
