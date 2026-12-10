@@ -55,6 +55,14 @@ const SDK_PACKAGE = `aisdk:${import.meta.resolve("@ai-sdk/openai-compatible")}`
 const AISDK_PLACEHOLDER_URL = "https://ai-sdk.local"
 
 /**
+ * opencode's own state and cache directories, resolved the way opencode
+ * resolves them (xdg-basedir, on every platform). The plugin API does not
+ * expose them.
+ */
+const XDG_STATE = process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state")
+const XDG_CACHE = process.env["XDG_CACHE_HOME"] || join(homedir(), ".cache")
+
+/**
  * Where this half publishes its verdict for the TUI half to render.
  *
  * The two halves run in different processes (server vs TUI). Keep the status
@@ -64,13 +72,13 @@ const AISDK_PLACEHOLDER_URL = "https://ai-sdk.local"
  * Verification is a property of the enclave, not of a project, so a single
  * shared file is correct even with several opencode windows open.
  */
-const STATUS_PATH = join(homedir(), ".tinfoil", "opencode-status.json")
+const STATUS_PATH = join(XDG_STATE, "opencode", "tinfoil-status.json")
 
 /**
  * The enclave's model list, cached so that a startup never blocks on
  * attestation plus a round trip to fetch it. Refreshed behind each session.
  */
-const CATALOG_PATH = join(homedir(), ".tinfoil", "opencode-models.json")
+const CATALOG_PATH = join(XDG_CACHE, "opencode", "tinfoil-models.json")
 const CATALOG_VERSION = 1
 
 /** Long enough to survive a holiday; short enough that a retired model goes. */
@@ -522,9 +530,8 @@ const createProvider = async (notify?: (message: string) => Promise<unknown>) =>
    * digest and public keys — but nothing else has any business writing what
    * the sidebar reads.
    *
-   * 0700 on the directory, which 1.x of the SDK also created it with. Whoever
-   * gets there first decides: recursive `mkdir` leaves an existing directory's
-   * mode alone, so a default 0755 would be what `~/.tinfoil` keeps.
+   * opencode normally creates the directory first; if not, 0700. Recursive
+   * `mkdir` leaves an existing directory's mode alone.
    */
   const writeAtomic = async (path: string, contents: string): Promise<void> => {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })

@@ -9,7 +9,7 @@ args=(run --model tinfoil/gpt-oss-120b)
 # loaded earlier.
 [ "$MAJOR" = 2 ] && args=(run --standalone --model tinfoil/gpt-oss-120b)
 
-status="$HOME/.tinfoil/opencode-status.json"
+status="${XDG_STATE_HOME:-$HOME/.local/state}/opencode/tinfoil-status.json"
 out=$(mktemp)
 rm -f "$status"
 
