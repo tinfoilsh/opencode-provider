@@ -10,8 +10,10 @@ args=(run --model tinfoil/gpt-oss-120b)
 [ "$MAJOR" = 2 ] && args=(run --standalone --model tinfoil/gpt-oss-120b)
 
 status="${XDG_STATE_HOME:-$HOME/.local/state}/opencode/tinfoil-status.json"
+# Releases up to 0.2.1 wrote here, and the published leg may still run one.
+legacy="$HOME/.tinfoil/opencode-status.json"
 out=$(mktemp)
-rm -f "$status"
+rm -f "$status" "$legacy"
 
 # The first run installs the plugin's dependencies and prints nothing meanwhile.
 # -k: if OpenCode ignores the TERM, kill it rather than wait for the job timeout.
@@ -34,6 +36,12 @@ elif grep -q "Tinfoil: refusing to send this request" "$out"; then
 else
   echo "::error::The request did not reach Tinfoil through the plugin's guard."
   failed=1
+fi
+
+if [ ! -f "$status" ] && [ -f "$legacy" ]; then
+  status=$legacy
+elif ! find "$(dirname "$status")" -mindepth 1 -maxdepth 1 ! -name 'tinfoil-*' | grep -q .; then
+  echo "::warning::OpenCode keeps nothing of its own in $(dirname "$status"); it may use a different state directory."
 fi
 
 # Written by the plugin itself, so it also shows the plugin loaded.
