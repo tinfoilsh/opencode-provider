@@ -3,7 +3,12 @@ import { createServer } from "node:http"
 import type { Credential } from "@opencode/schema/credential"
 import * as oauth from "oauth4webapi"
 
-const CLIENT = { client_id: "oauthc_tinfoil_opencode" }
+const CLIENTS = {
+  opencode: { client_id: "oauthc_tinfoil_opencode", name: "OpenCode" },
+  kilo: { client_id: "oauthc_tinfoil_kilo", name: "Kilo Code" },
+}
+type App = keyof typeof CLIENTS
+type Grant = Pick<Credential.OAuth, "access" | "refresh" | "expires" | "type">
 const SERVER = {
   issuer: "https://api.tinfoil.sh",
   authorization_endpoint: "https://dash.tinfoil.sh/oauth/authorize",
@@ -34,14 +39,16 @@ function checkAllowance(response: Response) {
   return response
 }
 
-export async function refreshMax(current: Credential.OAuth) {
-  const response = await oauth.refreshTokenGrantRequest(SERVER, CLIENT, oauth.None(), current.refresh, {
+export async function refreshMax(current: Grant, app: App = "opencode") {
+  const client = CLIENTS[app]
+  const response = await oauth.refreshTokenGrantRequest(SERVER, client, oauth.None(), current.refresh, {
     signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
   })
-  return credential(await oauth.processRefreshTokenResponse(SERVER, CLIENT, checkAllowance(response)))
+  return credential(await oauth.processRefreshTokenResponse(SERVER, client, checkAllowance(response)))
 }
 
-export async function authorizeMax() {
+export async function authorizeMax(app: App = "opencode") {
+  const client = CLIENTS[app]
   const verifier = oauth.generateRandomCodeVerifier()
   const challenge = await oauth.calculatePKCECodeChallenge(verifier)
   const state = oauth.generateRandomState()
@@ -56,7 +63,7 @@ export async function authorizeMax() {
   const redirect = new URL(CALLBACK, `http://${HOST}:${address.port}`)
   const url = new URL(SERVER.authorization_endpoint)
   url.search = new URLSearchParams({
-    client_id: CLIENT.client_id,
+    client_id: client.client_id,
     response_type: "code",
     scope: "inference:api offline_access",
     redirect_uri: redirect.href,
@@ -86,15 +93,15 @@ export async function authorizeMax() {
       timeout.removeEventListener("abort", expire)
       server.close()
       try {
-        const params = oauth.validateAuthResponse(SERVER, CLIENT, incoming, state)
-        const response = await oauth.authorizationCodeGrantRequest(SERVER, CLIENT, oauth.None(), params, redirect.href, verifier, {
+        const params = oauth.validateAuthResponse(SERVER, client, incoming, state)
+        const response = await oauth.authorizationCodeGrantRequest(SERVER, client, oauth.None(), params, redirect.href, verifier, {
           signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
         })
-        const grant = credential(await oauth.processAuthorizationCodeResponse(SERVER, CLIENT, checkAllowance(response)))
-        res.end("Signed in to Tinfoil Max. You can close this tab and return to OpenCode.")
+        const grant = credential(await oauth.processAuthorizationCodeResponse(SERVER, client, checkAllowance(response)))
+        res.end(`Signed in to Tinfoil Max. You can close this tab and return to ${client.name}.`)
         resolve(grant)
       } catch {
-        const reason = "Tinfoil sign-in failed or was canceled. Return to OpenCode and try again."
+        const reason = `Tinfoil sign-in failed or was canceled. Return to ${client.name} and try again.`
         res.writeHead(400).end(reason)
         reject(new Error(reason))
       }
@@ -102,9 +109,40 @@ export async function authorizeMax() {
   })
   return {
     url: url.href,
-    instructions: "Authorize OpenCode in your browser with your personal Tinfoil Max account.",
+    instructions: `Authorize ${client.name} in your browser with your personal Tinfoil Max account.`,
     mode: "auto" as const,
     expiresAt: Date.now() + LOGIN_TIMEOUT_MS,
     callback,
+  }
+}
+
+const RENEW_BEFORE_MS = 30_000
+const rotations = new Map<string, Promise<Grant>>()
+
+// The legacy plugin host stores credentials but delegates renewal to the
+// provider. A refresh token can be exchanged only once across concurrent calls.
+export function maxAccess(
+  app: App,
+  read: () => Promise<Grant | undefined>,
+  save: (grant: Grant) => Promise<void>,
+) {
+  return async () => {
+    const current = await read()
+    if (!current) throw new Error("Tinfoil Max is no longer connected.")
+    if (current.expires > Date.now() + RENEW_BEFORE_MS) return current.access
+    const key = current.refresh
+    let rotation = rotations.get(key)
+    if (!rotation) {
+      rotation = refreshMax(current, app).then(async ({ access, refresh, expires }) => {
+        if ((await read())?.refresh !== key) throw new Error("Tinfoil account changed during renewal.")
+        const next: Grant = { type: "oauth", access, refresh, expires }
+        await save(next)
+        return next
+      }).finally(() => rotations.delete(key))
+      rotations.set(key, rotation)
+    }
+    const renewed = await rotation
+    if ((await read())?.refresh !== renewed.refresh) throw new Error("Tinfoil account changed during renewal.")
+    return renewed.access
   }
 }

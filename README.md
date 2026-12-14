@@ -33,9 +33,10 @@ Supports OpenCode 1.19.1+ (1.x) and 2.0.30+.
    opencode auth login
    ```
 
-   Pick **Tinfoil**. In OpenCode 2, choose **Sign in with Tinfoil Max** to
-   authorize your personal subscription in the browser. OpenCode manages
-   token renewal. For pay-as-you-go access, paste your API key from the
+   Pick **Tinfoil**, then **Sign in with Tinfoil Max** to authorize your
+   personal subscription in the browser. In Kilo Code, run `kilo auth login`
+   and choose the same option. Tokens renew automatically. For pay-as-you-go
+   access, paste your API key from the
    [Tinfoil Dashboard](https://dash.tinfoil.sh).
 
 3. Pick a Tinfoil model with `/models`, or run one directly:

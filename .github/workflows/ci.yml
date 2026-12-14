@@ -32,3 +32,6 @@ jobs:
 
       - name: Typecheck
         run: npm run check
+
+      - name: Test Max login and renewal
+        run: npm test
