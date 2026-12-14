@@ -36,6 +36,7 @@
 	},
 	"files": [
 		"server.ts",
+		"max.ts",
 		"tinfoil.ts",
 		"tui.ts",
 		"README.md",
@@ -50,6 +51,7 @@
 	},
 	"dependencies": {
 		"@ai-sdk/openai-compatible": "^2.0.41",
+		"oauth4webapi": "3.8.9",
 		"tinfoil": "2.0.0-rc.6"
 	},
 	"devDependencies": {

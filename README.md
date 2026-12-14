@@ -27,13 +27,15 @@ Supports OpenCode 1.19.1+ (1.x) and 2.0.30+.
    For OpenCode 1.x, use
    `opencode plugin @tinfoilsh/opencode-provider --global` instead.
 
-2. Set your API key:
+2. Connect your account:
 
    ```bash
    opencode auth login
    ```
 
-   Pick **Tinfoil**, then paste your key from the
+   Pick **Tinfoil**. In OpenCode 2, choose **Sign in with Tinfoil Max** to
+   authorize your personal subscription in the browser. OpenCode manages
+   token renewal. For pay-as-you-go access, paste your API key from the
    [Tinfoil Dashboard](https://dash.tinfoil.sh).
 
 3. Pick a Tinfoil model with `/models`, or run one directly:

@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { authorizeMax, MAX_METHOD, refreshMax } from "./max.ts"
 
 /**
  * Tinfoil provider for opencode.
@@ -722,6 +723,16 @@ const plugin: PluginV2 & PluginModule = {
   async setup(ctx) {
     const provider = await createProvider()
     try {
+      await ctx.integration.transform((editor) => {
+        if (!editor.get(PROVIDER_ID)) return
+        editor.method.update({
+          integrationID: PROVIDER_ID,
+          method: { type: "oauth", id: MAX_METHOD, label: "Sign in with Tinfoil Max" },
+          authorize: authorizeMax,
+          refresh: refreshMax,
+        })
+      })
+
       // Whatever package a Tinfoil model ends up with, the SDK it gets is this
       // one: pinned to the sentinel, with the guard as its only transport.
       await ctx.aisdk.hook("sdk", async (event) => {
@@ -732,7 +743,19 @@ const plugin: PluginV2 & PluginModule = {
           name: PROVIDER_ID,
           baseURL: SENTINEL_BASE_URL,
           includeUsage: event.options.includeUsage !== false,
-          fetch: provider.guardedFetch,
+          async fetch(input, init) {
+            const connection = await ctx.integration.connection.active(PROVIDER_ID)
+            if (connection?.type !== "credential" || connection.method !== "oauth") {
+              return provider.guardedFetch(input, init)
+            }
+            const saved = await ctx.integration.connection.resolve(connection)
+            if (saved?.type !== "oauth" || saved.methodID !== MAX_METHOD || saved.expires <= Date.now()) {
+              throw new Error(`${BLOCKED_REQUEST} Sign in to Tinfoil Max again.`)
+            }
+            const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+            headers.set("Authorization", `Bearer ${saved.access}`)
+            return provider.guardedFetch(input, { ...init, headers })
+          },
         })
       }, { providerID: PROVIDER_ID })
 
