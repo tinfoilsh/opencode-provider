@@ -679,7 +679,13 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
   const guardedFetch: typeof fetch = async (input, init) => {
     if (!access) return provider.guardedFetch(input, init)
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
-    headers.set("Authorization", `Bearer ${await access()}`)
+    let token: string
+    try {
+      token = await access()
+    } catch (error) {
+      throw new Error(`${BLOCKED_REQUEST} ${sentence(errorMessage(error))}`, { cause: error })
+    }
+    headers.set("Authorization", `Bearer ${token}`)
     return provider.guardedFetch(input, { ...init, headers })
   }
   return {
