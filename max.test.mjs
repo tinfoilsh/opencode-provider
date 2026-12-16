@@ -1,0 +1,132 @@
+import assert from "node:assert/strict"
+import { fork } from "node:child_process"
+import { createHash } from "node:crypto"
+import { once } from "node:events"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { authorizeMax, maxAccess, refreshMax } from "./max.ts"
+
+function accessToken(sub) {
+  return `header.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.signature`
+}
+
+for (const app of ["opencode", "kilo"]) {
+  test(`${app} sessions sharing an expired login redeem it only once`, { timeout: 30_000 }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "max-refresh-"))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const store = join(dir, "auth.json")
+    const access = accessToken("user")
+    await writeFile(store, JSON.stringify({ type: "oauth", access, refresh: "old", expires: 0 }))
+    const sessions = [1, 2].map(() => {
+      const child = fork(new URL("./test/refresh.mjs", import.meta.url), [app, store], {
+        env: { ...process.env, XDG_DATA_HOME: dir },
+      })
+      t.after(() => { if (child.exitCode === null) child.kill() })
+      return { child, ready: once(child, "message"), exited: once(child, "exit") }
+    })
+    await Promise.all(sessions.map(({ ready }) => ready))
+    for (const { child } of sessions) child.send("rotate")
+    for (const { exited } of sessions) assert.deepEqual(await exited, [0, null])
+    assert.equal(await readFile(join(dir, "requests"), "utf8"), "old\n")
+    const saved = JSON.parse(await readFile(store, "utf8"))
+    assert.equal(saved.refresh, "next")
+    assert.equal(saved.access, `${access}-renewed`)
+  })
+}
+
+test("waiting for another session never switches the requesting account", async (t) => {
+  const current = { type: "oauth", access: accessToken("original"), refresh: "old", expires: 0 }
+  const other = { ...current, access: accessToken("other"), refresh: "next", expires: Date.now() + 900_000 }
+  let first = true
+  const access = maxAccess("opencode", async () => {
+    if (!first) return other
+    first = false
+    return current
+  }, async () => assert.fail("overwrote the new account"))
+  t.mock.method(globalThis, "fetch", async () => assert.fail("redeemed the old token"))
+  await assert.rejects(access(), /account changed/)
+})
+
+test("loopback login rejects unrelated callbacks, proves PKCE and rotates the refresh token", async (t) => {
+  const local = globalThis.fetch
+  const login = await authorizeMax()
+  const url = new URL(login.url)
+  assert.equal(url.origin, "https://dash.tinfoil.sh")
+  const redirect = new URL(url.searchParams.get("redirect_uri"))
+  assert.equal(redirect.hostname, "127.0.0.1")
+  const wrong = await local(`${redirect}?state=unrelated&code=bad`)
+  assert.equal(wrong.status, 400)
+  const forms = []
+  t.mock.method(globalThis, "fetch", async (endpoint, init) => {
+    assert.equal(String(endpoint), "https://api.tinfoil.sh/oauth/token")
+    forms.push(new URLSearchParams(init.body))
+    return Response.json({
+      access_token: `access-${forms.length}`, refresh_token: `refresh-${forms.length}`,
+      token_type: "Bearer", expires_in: 900,
+    })
+  })
+  const success = await local(`${redirect}?state=${url.searchParams.get("state")}&code=grant`)
+  const token = await login.callback
+  assert.equal(success.status, 200)
+  assert.equal(token.access, "access-1")
+  assert.equal(forms[0].get("code"), "grant")
+  assert.equal(forms[0].get("client_id"), "oauthc_tinfoil_opencode")
+  assert.equal(forms[0].get("redirect_uri"), redirect.href)
+  assert.equal(createHash("sha256").update(forms[0].get("code_verifier")).digest("base64url"), url.searchParams.get("code_challenge"))
+  const rotated = await refreshMax(token)
+  assert.equal(forms[1].get("refresh_token"), "refresh-1")
+  assert.equal(rotated.refresh, "refresh-2")
+})
+
+test("Kilo exchanges its own grant and simultaneous requests share a single rotation", async (t) => {
+  const local = globalThis.fetch
+  const { TinfoilProvider } = await import("./tinfoil.ts")
+  const previous = process.env.KILO_PID
+  process.env.KILO_PID = String(process.pid)
+  t.after(() => {
+    if (previous === undefined) delete process.env.KILO_PID
+    else process.env.KILO_PID = previous
+  })
+  const plugin = await TinfoilProvider({ client: {} })
+  t.after(() => plugin.dispose())
+  assert.ok(plugin.auth.methods.some((method) => method.type === "api"))
+  const login = await plugin.auth.methods.find((method) => method.type === "oauth").authorize()
+  assert.equal(login.method, "auto")
+  const url = new URL(login.url)
+  assert.equal(url.searchParams.get("client_id"), "oauthc_tinfoil_kilo")
+  const forms = []
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const form = new URLSearchParams(init.body)
+    assert.equal(form.get("client_id"), "oauthc_tinfoil_kilo")
+    forms.push(form)
+    return Response.json({
+      access_token: `access-${forms.length}`, refresh_token: `refresh-${forms.length}`,
+      token_type: "Bearer", expires_in: 900,
+    })
+  })
+  await local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`)
+  const grant = await login.callback()
+  assert.equal(grant.type, "success")
+  let current = { ...grant, type: "oauth", expires: 0 }
+  const read = async () => current
+  const save = async (next) => { current = next }
+  const access = maxAccess("kilo", read, save)
+  assert.deepEqual(await Promise.all([access(), access()]), ["access-2", "access-2"])
+  assert.equal(current.refresh, "refresh-2")
+  assert.equal(forms[1].get("refresh_token"), "refresh-1")
+  assert.equal(await access(), "access-2")
+  assert.equal(forms.length, 2)
+})
+
+test("a Kilo logout during renewal cannot repopulate credentials", async (t) => {
+  let current = { type: "oauth", access: "old", refresh: "previous", expires: 0 }
+  const access = maxAccess("kilo", async () => current, async (next) => { current = next })
+  t.mock.method(globalThis, "fetch", async () => {
+    current = undefined
+    return Response.json({ access_token: "rotated", refresh_token: "next", expires_in: 900, token_type: "Bearer" })
+  })
+  await assert.rejects(access(), /account changed/)
+  assert.equal(current, undefined)
+})

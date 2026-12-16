@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { authorizeMax, MAX_METHOD, maxAccess, refreshMax } from "./max.ts"
 
 /**
  * Tinfoil provider for opencode.
@@ -26,6 +27,7 @@ import { dirname, join } from "node:path"
  */
 
 const PROVIDER_ID = "tinfoil"
+const MAX_SIGN_IN = "Sign in with Tinfoil Max"
 const HELP_URL = "https://tinfoil.sh/coding-agents"
 const BLOCKED_REQUEST = "Tinfoil: refusing to send this request."
 
@@ -672,6 +674,14 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
   const provider = await createProvider((message) =>
     client.tui.showToast({ body: { title: "Tinfoil", message, variant: "error" } }),
   )
+  const app = process.env.KILO_PID === String(process.pid) ? "kilo" : "opencode"
+  let access: ReturnType<typeof maxAccess> | undefined
+  const guardedFetch: typeof fetch = async (input, init) => {
+    if (!access) return provider.guardedFetch(input, init)
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    headers.set("Authorization", `Bearer ${await access()}`)
+    return provider.guardedFetch(input, { ...init, headers })
+  }
   return {
     // auth.loader is skipped for environment-only credentials. Install in
     // config as well so every Tinfoil request passes through the same guard.
@@ -679,7 +689,7 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
       const providers = ((config as Record<string, any>)["provider"] ??= {})
       const entry = (providers[PROVIDER_ID] ??= {})
       const options = (entry.options ??= {})
-      options.fetch = provider.guardedFetch
+      options.fetch = guardedFetch
       // Otherwise the base URL is models.dev's real Tinfoil host, and any
       // request that skipped the fetch above would reach it unverified.
       options.baseURL = SENTINEL_BASE_URL
@@ -688,19 +698,39 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
     dispose: provider.dispose,
     auth: {
       provider: PROVIDER_ID,
-      methods: [{ type: "api", label: "Tinfoil API key" }],
+      methods: [
+        {
+          type: "oauth",
+          label: MAX_SIGN_IN,
+          async authorize() {
+            const { url, instructions, callback } = await authorizeMax(app)
+            const result = callback.then(({ access, refresh, expires }) => ({
+              type: "success" as const, access, refresh, expires,
+            }), () => ({ type: "failed" as const }))
+            return { url, instructions, method: "auto", callback: () => result }
+          },
+        },
+        { type: "api", label: "Tinfoil API key" },
+      ],
       async loader(auth) {
-        let stored: any
+        let stored: Awaited<ReturnType<typeof auth>> | undefined
         try {
           stored = await auth()
         } catch (error) {
           debug(`could not read stored auth: ${errorMessage(error)}`)
         }
+        access = stored?.type === "oauth" ? maxAccess(app, async () => {
+          const value = await auth()
+          return value?.type === "oauth" ? value : undefined
+        }, async (grant) => {
+          const saved = await client.auth.set({ path: { id: PROVIDER_ID }, body: grant, throwOnError: true })
+          if (!saved.data) throw new Error("Could not save renewed Tinfoil credentials.")
+        }) : undefined
         provider.installGuard()
         return {
-          ...(stored?.key ? { apiKey: stored.key } : {}),
+          ...(stored?.type === "api" ? { apiKey: stored.key } : {}),
           baseURL: SENTINEL_BASE_URL,
-          fetch: provider.guardedFetch,
+          fetch: guardedFetch,
         }
       },
     },
@@ -722,6 +752,16 @@ const plugin: PluginV2 & PluginModule = {
   async setup(ctx) {
     const provider = await createProvider()
     try {
+      await ctx.integration.transform((editor) => {
+        if (!editor.get(PROVIDER_ID)) return
+        editor.method.update({
+          integrationID: PROVIDER_ID,
+          method: { type: "oauth", id: MAX_METHOD, label: MAX_SIGN_IN },
+          authorize: () => authorizeMax(),
+          refresh: (current) => refreshMax(current),
+        })
+      })
+
       // Whatever package a Tinfoil model ends up with, the SDK it gets is this
       // one: pinned to the sentinel, with the guard as its only transport.
       await ctx.aisdk.hook("sdk", async (event) => {
@@ -732,7 +772,19 @@ const plugin: PluginV2 & PluginModule = {
           name: PROVIDER_ID,
           baseURL: SENTINEL_BASE_URL,
           includeUsage: event.options.includeUsage !== false,
-          fetch: provider.guardedFetch,
+          async fetch(input, init) {
+            const connection = await ctx.integration.connection.active(PROVIDER_ID)
+            if (connection?.type !== "credential" || connection.method !== "oauth") {
+              return provider.guardedFetch(input, init)
+            }
+            const saved = await ctx.integration.connection.resolve(connection)
+            if (saved?.type !== "oauth" || saved.methodID !== MAX_METHOD || saved.expires <= Date.now()) {
+              throw new Error(`${BLOCKED_REQUEST} Sign in to Tinfoil Max again.`)
+            }
+            const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+            headers.set("Authorization", `Bearer ${saved.access}`)
+            return provider.guardedFetch(input, { ...init, headers })
+          },
         })
       }, { providerID: PROVIDER_ID })
 
