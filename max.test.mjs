@@ -1,7 +1,53 @@
 import assert from "node:assert/strict"
+import { fork } from "node:child_process"
 import { createHash } from "node:crypto"
+import { once } from "node:events"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
 import { authorizeMax, maxAccess, refreshMax } from "./max.ts"
+
+function accessToken(sub) {
+  return `header.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.signature`
+}
+
+for (const app of ["opencode", "kilo"]) {
+  test(`${app} sessions sharing an expired login redeem it only once`, { timeout: 30_000 }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "max-refresh-"))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const store = join(dir, "auth.json")
+    const access = accessToken("user")
+    await writeFile(store, JSON.stringify({ type: "oauth", access, refresh: "old", expires: 0 }))
+    const sessions = [1, 2].map(() => {
+      const child = fork(new URL("./test/refresh.mjs", import.meta.url), [app, store], {
+        env: { ...process.env, XDG_DATA_HOME: dir },
+      })
+      t.after(() => { if (child.exitCode === null) child.kill() })
+      return { child, ready: once(child, "message"), exited: once(child, "exit") }
+    })
+    await Promise.all(sessions.map(({ ready }) => ready))
+    for (const { child } of sessions) child.send("rotate")
+    for (const { exited } of sessions) assert.deepEqual(await exited, [0, null])
+    assert.equal(await readFile(join(dir, "requests"), "utf8"), "old\n")
+    const saved = JSON.parse(await readFile(store, "utf8"))
+    assert.equal(saved.refresh, "next")
+    assert.equal(saved.access, `${access}-renewed`)
+  })
+}
+
+test("waiting for another session never switches the requesting account", async (t) => {
+  const current = { type: "oauth", access: accessToken("original"), refresh: "old", expires: 0 }
+  const other = { ...current, access: accessToken("other"), refresh: "next", expires: Date.now() + 900_000 }
+  let first = true
+  const access = maxAccess("opencode", async () => {
+    if (!first) return other
+    first = false
+    return current
+  }, async () => assert.fail("overwrote the new account"))
+  t.mock.method(globalThis, "fetch", async () => assert.fail("redeemed the old token"))
+  await assert.rejects(access(), /account changed/)
+})
 
 test("loopback login rejects unrelated callbacks, proves PKCE and rotates the refresh token", async (t) => {
   const local = globalThis.fetch

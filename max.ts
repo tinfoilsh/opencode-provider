@@ -1,7 +1,11 @@
 import { once } from "node:events"
+import { mkdir } from "node:fs/promises"
 import { createServer } from "node:http"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import type { Credential } from "@opencode/schema/credential"
 import * as oauth from "oauth4webapi"
+import { lock } from "proper-lockfile"
 
 const CLIENTS = {
   opencode: { client_id: "oauthc_tinfoil_opencode", name: "OpenCode" },
@@ -117,7 +121,57 @@ export async function authorizeMax(app: App = "opencode") {
 }
 
 const RENEW_BEFORE_MS = 30_000
+const LOCK_RETRIES = { retries: 40, minTimeout: 50, maxTimeout: 500 }
+const LOCK_STALE_MS = TOKEN_TIMEOUT_MS * 2
+const ACCOUNT_CHANGED = "Tinfoil account changed during renewal."
 const rotations = new Map<string, Promise<Grant>>()
+
+// Only compare identities across a peer's rotation. The router authenticates the token.
+function subject(access: string): string | undefined {
+  const payload = access.split(".")[1]
+  if (!payload) return
+  try {
+    const { sub } = JSON.parse(Buffer.from(payload, "base64url").toString())
+    if (typeof sub === "string") return sub
+  } catch {
+    return
+  }
+}
+
+async function rotate(
+  app: App,
+  current: Grant,
+  read: () => Promise<Grant | undefined>,
+  save: (grant: Grant) => Promise<void>,
+) {
+  const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
+  await mkdir(data, { recursive: true, mode: 0o700 })
+  const ownership = new AbortController()
+  const release = await lock(join(data, `tinfoil-${app}-max`), {
+    realpath: false, retries: LOCK_RETRIES, stale: LOCK_STALE_MS,
+    onCompromised: (error) => ownership.abort(error),
+  })
+  try {
+    // A second process may have saved the next grant while we were waiting.
+    // Replaying the old refresh token would revoke that grant too.
+    const latest = await read()
+    ownership.signal.throwIfAborted()
+    if (!latest) throw new Error(ACCOUNT_CHANGED)
+    if (latest.refresh !== current.refresh) {
+      const user = subject(current.access)
+      if (!user || user !== subject(latest.access) || latest.expires <= Date.now()) throw new Error(ACCOUNT_CHANGED)
+      return latest
+    }
+    const { access, refresh, expires } = await refreshMax(latest, app)
+    if ((await read())?.refresh !== current.refresh) throw new Error(ACCOUNT_CHANGED)
+    ownership.signal.throwIfAborted()
+    const next: Grant = { type: "oauth", access, refresh, expires }
+    await save(next)
+    return next
+  } finally {
+    if (!ownership.signal.aborted) await release()
+  }
+}
 
 // The legacy plugin host stores credentials but delegates renewal to the
 // provider. A refresh token can be exchanged only once across concurrent calls.
@@ -133,16 +187,11 @@ export function maxAccess(
     const key = current.refresh
     let rotation = rotations.get(key)
     if (!rotation) {
-      rotation = refreshMax(current, app).then(async ({ access, refresh, expires }) => {
-        if ((await read())?.refresh !== key) throw new Error("Tinfoil account changed during renewal.")
-        const next: Grant = { type: "oauth", access, refresh, expires }
-        await save(next)
-        return next
-      }).finally(() => rotations.delete(key))
+      rotation = rotate(app, current, read, save).finally(() => rotations.delete(key))
       rotations.set(key, rotation)
     }
     const renewed = await rotation
-    if ((await read())?.refresh !== renewed.refresh) throw new Error("Tinfoil account changed during renewal.")
+    if ((await read())?.refresh !== renewed.refresh) throw new Error(ACCOUNT_CHANGED)
     return renewed.access
   }
 }
