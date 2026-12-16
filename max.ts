@@ -48,7 +48,12 @@ export async function refreshMax(current: Grant, app: App = "opencode") {
   const response = await oauth.refreshTokenGrantRequest(SERVER, client, oauth.None(), current.refresh, {
     signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
   })
-  return credential(await oauth.processRefreshTokenResponse(SERVER, client, checkAllowance(response)))
+  try {
+    return credential(await oauth.processRefreshTokenResponse(SERVER, client, checkAllowance(response)))
+  } catch (error) {
+    if (!(error instanceof oauth.ResponseBodyError)) throw error
+    throw new Error(`Tinfoil Max sign-in ended (${error.error}). Sign in to Tinfoil Max again.`, { cause: error })
+  }
 }
 
 export async function authorizeMax(app: App = "opencode") {

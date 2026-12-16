@@ -130,3 +130,9 @@ test("a Kilo logout during renewal cannot repopulate credentials", async (t) => 
   await assert.rejects(access(), /account changed/)
   assert.equal(current, undefined)
 })
+
+test("a renewal Tinfoil rejects asks for a new sign-in", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }))
+  const grant = { type: "oauth", access: accessToken("user"), refresh: "revoked", expires: 0 }
+  await assert.rejects(refreshMax(grant, "kilo"), /^Error: Tinfoil Max sign-in ended \(invalid_grant\)\. Sign in to Tinfoil Max again\.$/)
+})
