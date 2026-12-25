@@ -669,12 +669,16 @@ const createProvider = async (notify?: (message: string) => Promise<unknown>) =>
   }
 }
 
+function detectApp() {
+  return process.env.KILO_PID === String(process.pid) ? ("kilo" as const) : ("opencode" as const)
+}
+
 /** OpenCode 1.x still consumes the hooks returned by server(). */
 export const TinfoilProvider: Plugin = async ({ client }) => {
   const provider = await createProvider((message) =>
     client.tui.showToast({ body: { title: "Tinfoil", message, variant: "error" } }),
   )
-  const app = process.env.KILO_PID === String(process.pid) ? "kilo" : "opencode"
+  const app = detectApp()
   let access: ReturnType<typeof maxAccess> | undefined
   const guardedFetch: typeof fetch = async (input, init) => {
     if (!access) return provider.guardedFetch(input, init)
@@ -757,14 +761,15 @@ const plugin: PluginV2 & PluginModule = {
   server: TinfoilProvider,
   async setup(ctx) {
     const provider = await createProvider()
+    const app = detectApp()
     try {
       await ctx.integration.transform((editor) => {
         if (!editor.get(PROVIDER_ID)) return
         editor.method.update({
           integrationID: PROVIDER_ID,
           method: { type: "oauth", id: MAX_METHOD, label: MAX_SIGN_IN },
-          authorize: () => authorizeMax(),
-          refresh: (current) => refreshMax(current),
+          authorize: () => authorizeMax(app),
+          refresh: (current) => refreshMax(current, app),
         })
       })
 
