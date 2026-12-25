@@ -136,3 +136,53 @@ test("a renewal Tinfoil rejects asks for a new sign-in", async (t) => {
   const grant = { type: "oauth", access: accessToken("user"), refresh: "revoked", expires: 0 }
   await assert.rejects(refreshMax(grant, "kilo"), /^Error: Tinfoil Max sign-in ended \(invalid_grant\)\. Sign in to Tinfoil Max again\.$/)
 })
+
+test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process", async (t) => {
+  const local = globalThis.fetch
+  const { default: plugin } = await import("./tinfoil.ts")
+  const previous = process.env.KILO_PID
+  process.env.KILO_PID = String(process.pid)
+  t.after(() => {
+    if (previous === undefined) delete process.env.KILO_PID
+    else process.env.KILO_PID = previous
+  })
+  let registered
+  const dispose = await plugin.setup({
+    integration: {
+      async transform(fn) {
+        fn({
+          get: (id) => (id === "tinfoil" ? { id } : undefined),
+          method: {
+            update(config) {
+              registered = config
+            },
+          },
+        })
+      },
+    },
+    aisdk: { async hook() {} },
+    session: { async hook() {} },
+    provider: { async transform() {} },
+    model: { async transform() {} },
+  })
+  t.after(() => dispose())
+  assert.ok(registered)
+  const login = await registered.authorize()
+  const url = new URL(login.url)
+  assert.equal(url.searchParams.get("client_id"), "oauthc_tinfoil_kilo")
+  const forms = []
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const form = new URLSearchParams(init.body)
+    assert.equal(form.get("client_id"), "oauthc_tinfoil_kilo")
+    forms.push(form)
+    return Response.json({
+      access_token: `access-${forms.length}`, refresh_token: `refresh-${forms.length}`,
+      token_type: "Bearer", expires_in: 900,
+    })
+  })
+  await local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`)
+  const grant = await login.callback
+  const rotated = await registered.refresh(grant)
+  assert.equal(rotated.refresh, "refresh-2")
+  assert.equal(forms.length, 2)
+})
