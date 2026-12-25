@@ -23,6 +23,11 @@ const CALLBACK = "/oauth/callback"
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 const TOKEN_TIMEOUT_MS = 15_000
 const MS_PER_SECOND = 1000
+const HTTP_TOO_MANY_REQUESTS = 429
+const SECONDS_PER_MINUTE = 60
+const MINUTES_PER_HOUR = 60
+const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
+const ISO_UTC_MINUTES_LENGTH = 16
 export const MAX_METHOD = "tinfoil-max" as Credential.OAuth["methodID"]
 
 function credential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
@@ -38,9 +43,52 @@ function credential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
   }
 }
 
-function checkAllowance(response: Response) {
-  if (response.status === 429) throw new Error("Tinfoil Max usage limit reached. Check your allowance in Billing.")
-  return response
+function formatDuration(remainingMs: number): string {
+  const totalSeconds = Math.max(1, Math.ceil(remainingMs / MS_PER_SECOND))
+  if (totalSeconds < SECONDS_PER_MINUTE) return `${totalSeconds}s`
+  const totalMinutes = Math.ceil(totalSeconds / SECONDS_PER_MINUTE)
+  const days = Math.floor(totalMinutes / MINUTES_PER_DAY)
+  const hours = Math.floor((totalMinutes % MINUTES_PER_DAY) / MINUTES_PER_HOUR)
+  const minutes = totalMinutes % MINUTES_PER_HOUR
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  return `${minutes}m`
+}
+
+function formatResetUtc(date: Date): string {
+  return `${date.toISOString().slice(0, ISO_UTC_MINUTES_LENGTH).replace("T", " ")} UTC`
+}
+
+async function parseResetTime(response: Response): Promise<Date | undefined> {
+  try {
+    const body = (await response.json()) as { resets_at?: unknown } | null
+    if (body && typeof body.resets_at === "string") {
+      const parsed = Date.parse(body.resets_at)
+      if (Number.isFinite(parsed)) return new Date(parsed)
+    }
+  } catch {
+    // Fall back to Retry-After header when the body is empty or not JSON.
+  }
+  const retryAfter = response.headers.get("retry-after")?.trim()
+  if (!retryAfter) return undefined
+  if (/^\d+$/.test(retryAfter)) {
+    const seconds = Number(retryAfter)
+    if (Number.isFinite(seconds)) return new Date(Date.now() + seconds * MS_PER_SECOND)
+  }
+  const parsed = Date.parse(retryAfter)
+  return Number.isFinite(parsed) ? new Date(parsed) : undefined
+}
+
+async function checkAllowance(response: Response) {
+  if (response.status !== HTTP_TOO_MANY_REQUESTS) return response
+  const resetAt = await parseResetTime(response)
+  if (!resetAt) {
+    throw new Error("Tinfoil subscription usage limit reached. Check your allowance in Billing.")
+  }
+  const remainingMs = resetAt.getTime() - Date.now()
+  const utc = formatResetUtc(resetAt)
+  const when = remainingMs > 0 ? `in ${formatDuration(remainingMs)} (${utc})` : `at ${utc}`
+  throw new Error(`Tinfoil subscription usage limit reached. Resets ${when}. Check your allowance in Billing.`)
 }
 
 export async function refreshMax(current: Grant, app: App = "opencode") {
@@ -49,10 +97,10 @@ export async function refreshMax(current: Grant, app: App = "opencode") {
     signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
   })
   try {
-    return credential(await oauth.processRefreshTokenResponse(SERVER, client, checkAllowance(response)))
+    return credential(await oauth.processRefreshTokenResponse(SERVER, client, await checkAllowance(response)))
   } catch (error) {
     if (!(error instanceof oauth.ResponseBodyError)) throw error
-    throw new Error(`Tinfoil Max sign-in ended (${error.error}). Sign in to Tinfoil Max again.`, { cause: error })
+    throw new Error(`Tinfoil Pro sign-in ended (${error.error}). Sign in to Tinfoil Pro again.`, { cause: error })
   }
 }
 
@@ -106,8 +154,8 @@ export async function authorizeMax(app: App = "opencode") {
         const response = await oauth.authorizationCodeGrantRequest(SERVER, client, oauth.None(), params, redirect.href, verifier, {
           signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
         })
-        const grant = credential(await oauth.processAuthorizationCodeResponse(SERVER, client, checkAllowance(response)))
-        res.end(`Signed in to Tinfoil Max. You can close this tab and return to ${client.name}.`)
+        const grant = credential(await oauth.processAuthorizationCodeResponse(SERVER, client, await checkAllowance(response)))
+        res.end(`Signed in to Tinfoil Pro. You can close this tab and return to ${client.name}.`)
         resolve(grant)
       } catch {
         const reason = `Tinfoil sign-in failed or was canceled. Return to ${client.name} and try again.`
@@ -118,7 +166,7 @@ export async function authorizeMax(app: App = "opencode") {
   })
   return {
     url: url.href,
-    instructions: `Authorize ${client.name} in your browser with your personal Tinfoil Max account.`,
+    instructions: `Authorize ${client.name} in your browser with your personal Tinfoil Pro or Ultra account.`,
     mode: "auto" as const,
     expiresAt: Date.now() + LOGIN_TIMEOUT_MS,
     callback,
@@ -187,7 +235,7 @@ export function maxAccess(
 ) {
   return async () => {
     const current = await read()
-    if (!current) throw new Error("Tinfoil Max is no longer connected.")
+    if (!current) throw new Error("Tinfoil Pro is no longer connected.")
     if (current.expires > Date.now() + RENEW_BEFORE_MS) return current.access
     const key = current.refresh
     let rotation = rotations.get(key)

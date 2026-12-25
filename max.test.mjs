@@ -134,7 +134,36 @@ test("a Kilo logout during renewal cannot repopulate credentials", async (t) => 
 test("a renewal Tinfoil rejects asks for a new sign-in", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }))
   const grant = { type: "oauth", access: accessToken("user"), refresh: "revoked", expires: 0 }
-  await assert.rejects(refreshMax(grant, "kilo"), /^Error: Tinfoil Max sign-in ended \(invalid_grant\)\. Sign in to Tinfoil Max again\.$/)
+  await assert.rejects(refreshMax(grant, "kilo"), /^Error: Tinfoil Pro sign-in ended \(invalid_grant\)\. Sign in to Tinfoil Pro again\.$/)
+})
+
+test("a 429 renewal includes the reset time from resets_at or Retry-After", async (t) => {
+  const grant = { type: "oauth", access: accessToken("user"), refresh: "active", expires: 0 }
+  t.mock.method(Date, "now", () => Date.parse("2026-12-25T15:30:00Z"))
+
+  t.mock.method(globalThis, "fetch", async () => Response.json(
+    { error: "temporarily_unavailable", resets_at: "2026-12-25T17:45:00Z" },
+    { status: 429, headers: { "Retry-After": "60" } },
+  ))
+  await assert.rejects(
+    refreshMax(grant),
+    /^Error: Tinfoil subscription usage limit reached\. Resets in 2h 15m \(2026-12-25 17:45 UTC\)\. Check your allowance in Billing\.$/,
+  )
+
+  t.mock.method(globalThis, "fetch", async () => new Response("rate limited", {
+    status: 429,
+    headers: { "Retry-After": "1800" },
+  }))
+  await assert.rejects(
+    refreshMax(grant),
+    /^Error: Tinfoil subscription usage limit reached\. Resets in 30m \(2026-12-25 16:00 UTC\)\. Check your allowance in Billing\.$/,
+  )
+
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 429 }))
+  await assert.rejects(
+    refreshMax(grant),
+    /^Error: Tinfoil subscription usage limit reached\. Check your allowance in Billing\.$/,
+  )
 })
 
 test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process", async (t) => {

@@ -33,11 +33,11 @@ Supports OpenCode 1.19.1+ (1.x) and 2.0.30+.
    opencode auth login
    ```
 
-   Pick **Tinfoil**, then choose **Sign in with Tinfoil Max** to approve
-   opencode in your browser with your Tinfoil Max account, or paste an API key
-   from the [Tinfoil Dashboard](https://dash.tinfoil.sh). opencode renews a Max
-   sign-in on its own. Sign-in needs a browser on the same machine as opencode,
-   so over SSH use an API key instead.
+   Pick **Tinfoil**, then choose **Sign in with Tinfoil Pro** to approve
+   opencode in your browser with your Tinfoil Pro or Ultra account, or paste
+   an API key from the [Tinfoil Dashboard](https://dash.tinfoil.sh). opencode
+   renews a subscription sign-in on its own. Sign-in needs a browser on the
+   same machine as opencode, so over SSH use an API key instead.
 
 3. Pick a Tinfoil model with `/models`, or run one directly:
 

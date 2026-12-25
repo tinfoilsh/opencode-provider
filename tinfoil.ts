@@ -27,7 +27,7 @@ import { authorizeMax, MAX_METHOD, maxAccess, refreshMax } from "./max.ts"
  */
 
 const PROVIDER_ID = "tinfoil"
-const MAX_SIGN_IN = "Sign in with Tinfoil Max"
+const MAX_SIGN_IN = "Sign in with Tinfoil Pro"
 const HELP_URL = "https://tinfoil.sh/coding-agents"
 const BLOCKED_REQUEST = "Tinfoil: refusing to send this request."
 
@@ -790,7 +790,7 @@ const plugin: PluginV2 & PluginModule = {
             }
             const saved = await ctx.integration.connection.resolve(connection)
             if (saved?.type !== "oauth" || saved.methodID !== MAX_METHOD || saved.expires <= Date.now()) {
-              throw new Error(`${BLOCKED_REQUEST} Sign in to Tinfoil Max again.`)
+              throw new Error(`${BLOCKED_REQUEST} Sign in to Tinfoil Pro again.`)
             }
             const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
             headers.set("Authorization", `Bearer ${saved.access}`)
