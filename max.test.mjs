@@ -140,30 +140,50 @@ test("a renewal Tinfoil rejects asks for a new sign-in", async (t) => {
 test("a 429 renewal includes the reset time from resets_at or Retry-After", async (t) => {
   const grant = { type: "oauth", access: accessToken("user"), refresh: "active", expires: 0 }
   t.mock.method(Date, "now", () => Date.parse("2026-12-25T15:30:00Z"))
-
-  t.mock.method(globalThis, "fetch", async () => Response.json(
+  let nextResponse = () => Response.json(
     { error: "temporarily_unavailable", resets_at: "2026-12-25T17:45:00Z" },
     { status: 429, headers: { "Retry-After": "60" } },
-  ))
+  )
+  t.mock.method(globalThis, "fetch", async () => nextResponse())
+
   await assert.rejects(
     refreshMax(grant),
     /^Error: Tinfoil subscription usage limit reached\. Resets in 2h 15m \(2026-12-25 17:45 UTC\)\. Check your allowance in Billing\.$/,
   )
 
-  t.mock.method(globalThis, "fetch", async () => new Response("rate limited", {
+  nextResponse = () => new Response("rate limited", {
     status: 429,
     headers: { "Retry-After": "1800" },
-  }))
+  })
   await assert.rejects(
     refreshMax(grant),
     /^Error: Tinfoil subscription usage limit reached\. Resets in 30m \(2026-12-25 16:00 UTC\)\. Check your allowance in Billing\.$/,
   )
 
-  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 429 }))
+  nextResponse = () => new Response("", { status: 429 })
   await assert.rejects(
     refreshMax(grant),
     /^Error: Tinfoil subscription usage limit reached\. Check your allowance in Billing\.$/,
   )
+})
+
+test("a 429 during browser authorization preserves the reset time", async (t) => {
+  const local = globalThis.fetch
+  t.mock.method(Date, "now", () => Date.parse("2026-12-25T15:30:00Z"))
+  const login = await authorizeMax()
+  const url = new URL(login.url)
+  t.mock.method(globalThis, "fetch", async () => Response.json(
+    { error: "temporarily_unavailable", resets_at: "2026-12-25T17:45:00Z" },
+    { status: 429 },
+  ))
+  const expected = "Tinfoil subscription usage limit reached. Resets in 2h 15m (2026-12-25 17:45 UTC). Check your allowance in Billing."
+  const [browser, rejection] = await Promise.all([
+    local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`),
+    login.callback.then(() => undefined, (error) => error),
+  ])
+  assert.equal(browser.status, 429)
+  assert.equal(await browser.text(), expected)
+  assert.equal(rejection?.message, expected)
 })
 
 test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process", async (t) => {

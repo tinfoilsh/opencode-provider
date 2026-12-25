@@ -79,16 +79,18 @@ async function parseResetTime(response: Response): Promise<Date | undefined> {
   return Number.isFinite(parsed) ? new Date(parsed) : undefined
 }
 
+class AllowanceError extends Error {}
+
 async function checkAllowance(response: Response) {
   if (response.status !== HTTP_TOO_MANY_REQUESTS) return response
   const resetAt = await parseResetTime(response)
   if (!resetAt) {
-    throw new Error("Tinfoil subscription usage limit reached. Check your allowance in Billing.")
+    throw new AllowanceError("Tinfoil subscription usage limit reached. Check your allowance in Billing.")
   }
   const remainingMs = resetAt.getTime() - Date.now()
   const utc = formatResetUtc(resetAt)
   const when = remainingMs > 0 ? `in ${formatDuration(remainingMs)} (${utc})` : `at ${utc}`
-  throw new Error(`Tinfoil subscription usage limit reached. Resets ${when}. Check your allowance in Billing.`)
+  throw new AllowanceError(`Tinfoil subscription usage limit reached. Resets ${when}. Check your allowance in Billing.`)
 }
 
 export async function refreshMax(current: Grant, app: App = "opencode") {
@@ -157,7 +159,12 @@ export async function authorizeMax(app: App = "opencode") {
         const grant = credential(await oauth.processAuthorizationCodeResponse(SERVER, client, await checkAllowance(response)))
         res.end(`Signed in to Tinfoil Pro. You can close this tab and return to ${client.name}.`)
         resolve(grant)
-      } catch {
+      } catch (error) {
+        if (error instanceof AllowanceError) {
+          res.writeHead(HTTP_TOO_MANY_REQUESTS).end(error.message)
+          reject(error)
+          return
+        }
         const reason = `Tinfoil sign-in failed or was canceled. Return to ${client.name} and try again.`
         res.writeHead(400).end(reason)
         reject(new Error(reason))
