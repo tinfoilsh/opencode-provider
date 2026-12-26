@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { authorizeMax, maxAccess, refreshMax } from "./max.ts"
+import { authorizeSubscription, refreshSubscription, subscriptionAccess } from "./subscription.ts"
 
 function accessToken(sub) {
   return `header.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.signature`
@@ -14,7 +14,7 @@ function accessToken(sub) {
 
 for (const app of ["opencode", "kilo"]) {
   test(`${app} sessions sharing an expired login redeem it only once`, { timeout: 30_000 }, async (t) => {
-    const dir = await mkdtemp(join(tmpdir(), "max-refresh-"))
+    const dir = await mkdtemp(join(tmpdir(), "subscription-refresh-"))
     t.after(() => rm(dir, { recursive: true, force: true }))
     const store = join(dir, "auth.json")
     const access = accessToken("user")
@@ -40,7 +40,7 @@ test("waiting for another session never switches the requesting account", async 
   const current = { type: "oauth", access: accessToken("original"), refresh: "old", expires: 0 }
   const other = { ...current, access: accessToken("other"), refresh: "next", expires: Date.now() + 900_000 }
   let first = true
-  const access = maxAccess("opencode", async () => {
+  const access = subscriptionAccess("opencode", async () => {
     if (!first) return other
     first = false
     return current
@@ -51,7 +51,7 @@ test("waiting for another session never switches the requesting account", async 
 
 test("loopback login rejects unrelated callbacks, proves PKCE and rotates the refresh token", async (t) => {
   const local = globalThis.fetch
-  const login = await authorizeMax()
+  const login = await authorizeSubscription()
   const url = new URL(login.url)
   assert.equal(url.origin, "https://dash.tinfoil.sh")
   const redirect = new URL(url.searchParams.get("redirect_uri"))
@@ -70,12 +70,14 @@ test("loopback login rejects unrelated callbacks, proves PKCE and rotates the re
   const success = await local(`${redirect}?state=${url.searchParams.get("state")}&code=grant`)
   const token = await login.callback
   assert.equal(success.status, 200)
+  assert.equal(token.methodID, "tinfoil")
   assert.equal(token.access, "access-1")
   assert.equal(forms[0].get("code"), "grant")
   assert.equal(forms[0].get("client_id"), "oauthc_tinfoil_opencode")
   assert.equal(forms[0].get("redirect_uri"), redirect.href)
   assert.equal(createHash("sha256").update(forms[0].get("code_verifier")).digest("base64url"), url.searchParams.get("code_challenge"))
-  const rotated = await refreshMax(token)
+  const rotated = await refreshSubscription(token)
+  assert.equal(rotated.methodID, token.methodID)
   assert.equal(forms[1].get("refresh_token"), "refresh-1")
   assert.equal(rotated.refresh, "refresh-2")
 })
@@ -112,7 +114,7 @@ test("Kilo exchanges its own grant and simultaneous requests share a single rota
   let current = { ...grant, type: "oauth", expires: 0 }
   const read = async () => current
   const save = async (next) => { current = next }
-  const access = maxAccess("kilo", read, save)
+  const access = subscriptionAccess("kilo", read, save)
   assert.deepEqual(await Promise.all([access(), access()]), ["access-2", "access-2"])
   assert.equal(current.refresh, "refresh-2")
   assert.equal(forms[1].get("refresh_token"), "refresh-1")
@@ -122,7 +124,7 @@ test("Kilo exchanges its own grant and simultaneous requests share a single rota
 
 test("a Kilo logout during renewal cannot repopulate credentials", async (t) => {
   let current = { type: "oauth", access: "old", refresh: "previous", expires: 0 }
-  const access = maxAccess("kilo", async () => current, async (next) => { current = next })
+  const access = subscriptionAccess("kilo", async () => current, async (next) => { current = next })
   t.mock.method(globalThis, "fetch", async () => {
     current = undefined
     return Response.json({ access_token: "rotated", refresh_token: "next", expires_in: 900, token_type: "Bearer" })
@@ -134,7 +136,7 @@ test("a Kilo logout during renewal cannot repopulate credentials", async (t) => 
 test("a renewal Tinfoil rejects asks for a new sign-in", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }))
   const grant = { type: "oauth", access: accessToken("user"), refresh: "revoked", expires: 0 }
-  await assert.rejects(refreshMax(grant, "kilo"), /^Error: Tinfoil Pro sign-in ended \(invalid_grant\)\. Sign in to Tinfoil Pro again\.$/)
+  await assert.rejects(refreshSubscription(grant, "kilo"), /^Error: Tinfoil sign-in ended \(invalid_grant\)\. Sign in to Tinfoil again\.$/)
 })
 
 test("a 429 renewal includes the reset time from resets_at or Retry-After", async (t) => {
@@ -147,7 +149,7 @@ test("a 429 renewal includes the reset time from resets_at or Retry-After", asyn
   t.mock.method(globalThis, "fetch", async () => nextResponse())
 
   await assert.rejects(
-    refreshMax(grant),
+    refreshSubscription(grant),
     /^Error: Tinfoil subscription usage limit reached\. Resets in 2h 15m \(2026-12-25 17:45 UTC\)\. Check your allowance in Billing\.$/,
   )
 
@@ -156,13 +158,13 @@ test("a 429 renewal includes the reset time from resets_at or Retry-After", asyn
     headers: { "Retry-After": "1800" },
   })
   await assert.rejects(
-    refreshMax(grant),
+    refreshSubscription(grant),
     /^Error: Tinfoil subscription usage limit reached\. Resets in 30m \(2026-12-25 16:00 UTC\)\. Check your allowance in Billing\.$/,
   )
 
   nextResponse = () => new Response("", { status: 429 })
   await assert.rejects(
-    refreshMax(grant),
+    refreshSubscription(grant),
     /^Error: Tinfoil subscription usage limit reached\. Check your allowance in Billing\.$/,
   )
 })
@@ -170,7 +172,7 @@ test("a 429 renewal includes the reset time from resets_at or Retry-After", asyn
 test("a 429 during browser authorization preserves the reset time", async (t) => {
   const local = globalThis.fetch
   t.mock.method(Date, "now", () => Date.parse("2026-12-25T15:30:00Z"))
-  const login = await authorizeMax()
+  const login = await authorizeSubscription()
   const url = new URL(login.url)
   t.mock.method(globalThis, "fetch", async () => Response.json(
     { error: "temporarily_unavailable", resets_at: "2026-12-25T17:45:00Z" },
@@ -216,6 +218,8 @@ test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process",
   })
   t.after(() => dispose())
   assert.ok(registered)
+  assert.equal(registered.integrationID, "tinfoil")
+  assert.deepEqual(registered.method, { type: "oauth", id: "tinfoil", label: "Sign in with Tinfoil" })
   const login = await registered.authorize()
   const url = new URL(login.url)
   assert.equal(url.searchParams.get("client_id"), "oauthc_tinfoil_kilo")
@@ -232,6 +236,8 @@ test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process",
   await local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`)
   const grant = await login.callback
   const rotated = await registered.refresh(grant)
+  assert.equal(grant.methodID, registered.method.id)
+  assert.equal(rotated.methodID, registered.method.id)
   assert.equal(rotated.refresh, "refresh-2")
   assert.equal(forms.length, 2)
 })

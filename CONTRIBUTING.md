@@ -157,7 +157,7 @@ sides of the cache, and never let a bad entry escape as a rejection from
 
 - `npm run check`
 - `npm pack --dry-run` — should list exactly `LICENSE`, `README.md`,
-  `package.json`, `server.ts`, `tinfoil.ts` and `tui.ts`
+  `package.json`, `server.ts`, `subscription.ts`, `tinfoil.ts` and `tui.ts`
 - Validate the packaged release through OpenCode's package installer, including
   automatic loading of the sidebar and `/tinfoil`; a checkout path bypasses
   package resolution and dependency installation.

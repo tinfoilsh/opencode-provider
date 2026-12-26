@@ -28,7 +28,8 @@ const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
 const ISO_UTC_MINUTES_LENGTH = 16
-export const MAX_METHOD = "tinfoil-max" as Credential.OAuth["methodID"]
+export const PROVIDER_ID = "tinfoil"
+export const SUBSCRIPTION_METHOD = PROVIDER_ID as Credential.OAuth["methodID"]
 
 function credential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
   if (!tokens.refresh_token || !tokens.expires_in || tokens.token_type !== "bearer") {
@@ -36,7 +37,7 @@ function credential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
   }
   return {
     type: "oauth",
-    methodID: MAX_METHOD,
+    methodID: SUBSCRIPTION_METHOD,
     access: tokens.access_token,
     refresh: tokens.refresh_token,
     expires: Date.now() + tokens.expires_in * MS_PER_SECOND,
@@ -93,7 +94,7 @@ async function checkAllowance(response: Response) {
   throw new AllowanceError(`Tinfoil subscription usage limit reached. Resets ${when}. Check your allowance in Billing.`)
 }
 
-export async function refreshMax(current: Grant, app: App = "opencode") {
+export async function refreshSubscription(current: Grant, app: App = "opencode") {
   const client = CLIENTS[app]
   const response = await oauth.refreshTokenGrantRequest(SERVER, client, oauth.None(), current.refresh, {
     signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
@@ -102,11 +103,11 @@ export async function refreshMax(current: Grant, app: App = "opencode") {
     return credential(await oauth.processRefreshTokenResponse(SERVER, client, await checkAllowance(response)))
   } catch (error) {
     if (!(error instanceof oauth.ResponseBodyError)) throw error
-    throw new Error(`Tinfoil Pro sign-in ended (${error.error}). Sign in to Tinfoil Pro again.`, { cause: error })
+    throw new Error(`Tinfoil sign-in ended (${error.error}). Sign in to Tinfoil again.`, { cause: error })
   }
 }
 
-export async function authorizeMax(app: App = "opencode") {
+export async function authorizeSubscription(app: App = "opencode") {
   const client = CLIENTS[app]
   const verifier = oauth.generateRandomCodeVerifier()
   const challenge = await oauth.calculatePKCECodeChallenge(verifier)
@@ -157,7 +158,7 @@ export async function authorizeMax(app: App = "opencode") {
           signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
         })
         const grant = credential(await oauth.processAuthorizationCodeResponse(SERVER, client, await checkAllowance(response)))
-        res.end(`Signed in to Tinfoil Pro. You can close this tab and return to ${client.name}.`)
+        res.end(`Signed in to Tinfoil. You can close this tab and return to ${client.name}.`)
         resolve(grant)
       } catch (error) {
         if (error instanceof AllowanceError) {
@@ -207,6 +208,7 @@ async function rotate(
   const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
   await mkdir(data, { recursive: true, mode: 0o700 })
   const ownership = new AbortController()
+  // All running plugin versions must use one lock for the single-use refresh token.
   const release = await lock(join(data, `tinfoil-${app}-max`), {
     realpath: false, retries: LOCK_RETRIES, stale: LOCK_STALE_MS,
     onCompromised: (error) => ownership.abort(error),
@@ -222,7 +224,7 @@ async function rotate(
       if (!user || user !== subject(latest.access) || latest.expires <= Date.now()) throw new Error(ACCOUNT_CHANGED)
       return latest
     }
-    const { access, refresh, expires } = await refreshMax(latest, app)
+    const { access, refresh, expires } = await refreshSubscription(latest, app)
     if ((await read())?.refresh !== current.refresh) throw new Error(ACCOUNT_CHANGED)
     ownership.signal.throwIfAborted()
     const next: Grant = { type: "oauth", access, refresh, expires }
@@ -235,14 +237,14 @@ async function rotate(
 
 // The legacy plugin host stores credentials but delegates renewal to the
 // provider. A refresh token can be exchanged only once across concurrent calls.
-export function maxAccess(
+export function subscriptionAccess(
   app: App,
   read: () => Promise<Grant | undefined>,
   save: (grant: Grant) => Promise<void>,
 ) {
   return async () => {
     const current = await read()
-    if (!current) throw new Error("Tinfoil Pro is no longer connected.")
+    if (!current) throw new Error("Tinfoil is no longer connected.")
     if (current.expires > Date.now() + RENEW_BEFORE_MS) return current.access
     const key = current.refresh
     let rotation = rotations.get(key)

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { authorizeMax, MAX_METHOD, maxAccess, refreshMax } from "./max.ts"
+import { authorizeSubscription, PROVIDER_ID, refreshSubscription, subscriptionAccess, SUBSCRIPTION_METHOD } from "./subscription.ts"
 
 /**
  * Tinfoil provider for opencode.
@@ -26,8 +26,7 @@ import { authorizeMax, MAX_METHOD, maxAccess, refreshMax } from "./max.ts"
  * See README.md for setup.
  */
 
-const PROVIDER_ID = "tinfoil"
-const MAX_SIGN_IN = "Sign in with Tinfoil Pro"
+const SIGN_IN = "Sign in with Tinfoil"
 const HELP_URL = "https://tinfoil.sh/coding-agents"
 const BLOCKED_REQUEST = "Tinfoil: refusing to send this request."
 
@@ -679,7 +678,7 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
     client.tui.showToast({ body: { title: "Tinfoil", message, variant: "error" } }),
   )
   const app = detectApp()
-  let access: ReturnType<typeof maxAccess> | undefined
+  let access: ReturnType<typeof subscriptionAccess> | undefined
   const guardedFetch: typeof fetch = async (input, init) => {
     if (!access) return provider.guardedFetch(input, init)
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -711,9 +710,9 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
       methods: [
         {
           type: "oauth",
-          label: MAX_SIGN_IN,
+          label: SIGN_IN,
           async authorize() {
-            const { url, instructions, callback } = await authorizeMax(app)
+            const { url, instructions, callback } = await authorizeSubscription(app)
             const result = callback.then(({ access, refresh, expires }) => ({
               type: "success" as const, access, refresh, expires,
             }), () => ({ type: "failed" as const }))
@@ -729,7 +728,7 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
         } catch (error) {
           debug(`could not read stored auth: ${errorMessage(error)}`)
         }
-        access = stored?.type === "oauth" ? maxAccess(app, async () => {
+        access = stored?.type === "oauth" ? subscriptionAccess(app, async () => {
           const value = await auth()
           return value?.type === "oauth" ? value : undefined
         }, async (grant) => {
@@ -767,9 +766,9 @@ const plugin: PluginV2 & PluginModule = {
         if (!editor.get(PROVIDER_ID)) return
         editor.method.update({
           integrationID: PROVIDER_ID,
-          method: { type: "oauth", id: MAX_METHOD, label: MAX_SIGN_IN },
-          authorize: () => authorizeMax(app),
-          refresh: (current) => refreshMax(current, app),
+          method: { type: "oauth", id: SUBSCRIPTION_METHOD, label: SIGN_IN },
+          authorize: () => authorizeSubscription(app),
+          refresh: (current) => refreshSubscription(current, app),
         })
       })
 
@@ -789,8 +788,8 @@ const plugin: PluginV2 & PluginModule = {
               return provider.guardedFetch(input, init)
             }
             const saved = await ctx.integration.connection.resolve(connection)
-            if (saved?.type !== "oauth" || saved.methodID !== MAX_METHOD || saved.expires <= Date.now()) {
-              throw new Error(`${BLOCKED_REQUEST} Sign in to Tinfoil Pro again.`)
+            if (saved?.type !== "oauth" || saved.methodID !== SUBSCRIPTION_METHOD || saved.expires <= Date.now()) {
+              throw new Error(`${BLOCKED_REQUEST} Sign in to Tinfoil again.`)
             }
             const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
             headers.set("Authorization", `Bearer ${saved.access}`)
