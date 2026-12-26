@@ -2,12 +2,12 @@ import assert from "node:assert/strict"
 import { once } from "node:events"
 import { appendFile, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { maxAccess } from "../max.ts"
+import { subscriptionAccess } from "../subscription.ts"
 
 const [, , app, store] = process.argv
 const initial = JSON.parse(await readFile(store, "utf8"))
 let first = true
-const access = maxAccess(app, async () => {
+const access = subscriptionAccess(app, async () => {
   if (!first) return JSON.parse(await readFile(store, "utf8"))
   first = false
   const resume = once(process, "message")
