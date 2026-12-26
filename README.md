@@ -27,15 +27,18 @@ Supports OpenCode 1.19.1+ (1.x) and 2.0.30+.
    For OpenCode 1.x, use
    `opencode plugin @tinfoilsh/opencode-provider --global` instead.
 
-2. Sign in with a Tinfoil Pro or Ultra subscription (OpenCode 2):
+2. Sign in with Tinfoil (OpenCode 2):
 
    ```bash
    opencode auth login tinfoil --method tinfoil
    ```
 
-   Approve OpenCode in your browser. On OpenCode 1.x, run `opencode auth login`,
-   pick **Tinfoil**, and choose **Sign in with Tinfoil**. For pay-as-you-go
-   access, choose **Tinfoil API key** and paste a key from the
+   In your browser, choose **API credits** to pay per token or use your
+   Pro or Ultra subscription. Choosing API credits creates a dedicated key with
+   optional spending and expiration limits. On OpenCode 1.x, run `opencode auth login`,
+   pick **Tinfoil**, and choose **Sign in with Tinfoil**. To enter an existing
+   key, run `opencode auth login tinfoil --method key` on OpenCode 2 or
+   choose **Tinfoil API key** on 1.x and paste a key from the
    [Tinfoil Dashboard](https://dash.tinfoil.sh). OpenCode
    renews a subscription sign-in on its own. Sign-in needs a browser on the
    same machine as opencode, so over SSH use an API key instead.
