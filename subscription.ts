@@ -208,7 +208,8 @@ async function rotate(
   const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
   await mkdir(data, { recursive: true, mode: 0o700 })
   const ownership = new AbortController()
-  const release = await lock(join(data, `tinfoil-${app}-subscription`), {
+  // All running plugin versions must use one lock for the single-use refresh token.
+  const release = await lock(join(data, `tinfoil-${app}-max`), {
     realpath: false, retries: LOCK_RETRIES, stale: LOCK_STALE_MS,
     onCompromised: (error) => ownership.abort(error),
   })
