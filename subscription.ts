@@ -31,8 +31,25 @@ const ISO_UTC_MINUTES_LENGTH = 16
 export const PROVIDER_ID = "tinfoil"
 export const SUBSCRIPTION_METHOD = PROVIDER_ID as Credential.OAuth["methodID"]
 
+const BILLING_CHOICE = "choose"
+const CREDIT_BILLING = "api_credits"
+const API_KEY_PREFIX = "tk_"
+const NO_EXPIRATION = Date.parse("9999-12-31T23:59:59Z")
+
+function loginCredential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
+  if (tokens.billing !== CREDIT_BILLING) return credential(tokens)
+  if (tokens.token_type !== "bearer" || !tokens.access_token.startsWith(API_KEY_PREFIX) ||
+    tokens.refresh_token !== undefined || (tokens.expires_in !== undefined && tokens.expires_in <= 0)) {
+    throw new Error("Invalid Tinfoil API credit grant.")
+  }
+  return {
+    type: "oauth", methodID: SUBSCRIPTION_METHOD, access: tokens.access_token, refresh: "",
+    expires: tokens.expires_in === undefined ? NO_EXPIRATION : Date.now() + tokens.expires_in * MS_PER_SECOND,
+  }
+}
+
 function credential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
-  if (!tokens.refresh_token || !tokens.expires_in || tokens.token_type !== "bearer") {
+  if (tokens.access_token.startsWith(API_KEY_PREFIX) || !tokens.refresh_token || !tokens.expires_in || tokens.token_type !== "bearer") {
     throw new Error("Tinfoil returned an incomplete sign-in. Please sign in again.")
   }
   return {
@@ -95,6 +112,7 @@ async function checkAllowance(response: Response) {
 }
 
 export async function refreshSubscription(current: Grant, app: App = "opencode") {
+  if (!current.refresh) throw new Error("Tinfoil API key expired. Sign in to Tinfoil again.")
   const client = CLIENTS[app]
   const response = await oauth.refreshTokenGrantRequest(SERVER, client, oauth.None(), current.refresh, {
     signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
@@ -125,6 +143,7 @@ export async function authorizeSubscription(app: App = "opencode") {
   url.search = new URLSearchParams({
     client_id: client.client_id,
     response_type: "code",
+    billing: BILLING_CHOICE,
     scope: "inference:api offline_access",
     redirect_uri: redirect.href,
     code_challenge: challenge,
@@ -155,9 +174,10 @@ export async function authorizeSubscription(app: App = "opencode") {
       try {
         const params = oauth.validateAuthResponse(SERVER, client, incoming, state)
         const response = await oauth.authorizationCodeGrantRequest(SERVER, client, oauth.None(), params, redirect.href, verifier, {
+          additionalParameters: { billing: BILLING_CHOICE },
           signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
         })
-        const grant = credential(await oauth.processAuthorizationCodeResponse(SERVER, client, await checkAllowance(response)))
+        const grant = loginCredential(await oauth.processAuthorizationCodeResponse(SERVER, client, await checkAllowance(response)))
         res.end(`Signed in to Tinfoil. You can close this tab and return to ${client.name}.`)
         resolve(grant)
       } catch (error) {
@@ -174,7 +194,7 @@ export async function authorizeSubscription(app: App = "opencode") {
   })
   return {
     url: url.href,
-    instructions: `Authorize ${client.name} in your browser with your personal Tinfoil Pro or Ultra account.`,
+    instructions: `Choose how to pay for ${client.name} in your browser and approve access.`,
     mode: "auto" as const,
     expiresAt: Date.now() + LOGIN_TIMEOUT_MS,
     callback,

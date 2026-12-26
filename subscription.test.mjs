@@ -82,6 +82,29 @@ test("loopback login rejects unrelated callbacks, proves PKCE and rotates the re
   assert.equal(rotated.refresh, "refresh-2")
 })
 
+for (const app of ["opencode", "kilo"]) {
+  test(`${app} accepts a dedicated credit key only during login`, async (t) => {
+    const local = globalThis.fetch
+    const { Credential } = await import("@opencode/schema/credential")
+    const login = await authorizeSubscription(app)
+    const url = new URL(login.url)
+    assert.equal(url.searchParams.get("billing"), "choose")
+    const exchange = t.mock.method(globalThis, "fetch", async (_, init) => {
+      const form = new URLSearchParams(init.body)
+      assert.equal(form.get("billing"), "choose")
+      assert.equal(form.get("client_id"), `oauthc_tinfoil_${app}`)
+      return Response.json({ token_type: "Bearer", billing: "api_credits", access_token: "tk_test_credits" })
+    })
+    await local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`)
+    const grant = Credential.OAuth.make(await login.callback)
+    assert.equal(grant.access, "tk_test_credits")
+    assert.equal(grant.refresh, "")
+    assert.ok(grant.expires > Date.now())
+    await assert.rejects(refreshSubscription(grant, app), /API key expired/)
+    assert.equal(exchange.mock.callCount(), 1)
+  })
+}
+
 test("Kilo exchanges its own grant and simultaneous requests share a single rotation", async (t) => {
   const local = globalThis.fetch
   const { TinfoilProvider } = await import("./tinfoil.ts")
@@ -102,6 +125,9 @@ test("Kilo exchanges its own grant and simultaneous requests share a single rota
   t.mock.method(globalThis, "fetch", async (_, init) => {
     const form = new URLSearchParams(init.body)
     assert.equal(form.get("client_id"), "oauthc_tinfoil_kilo")
+    if (form.get("code") === "credits") {
+      return Response.json({ token_type: "Bearer", billing: "api_credits", access_token: "tk_test_kilo" })
+    }
     forms.push(form)
     return Response.json({
       access_token: `access-${forms.length}`, refresh_token: `refresh-${forms.length}`,
@@ -111,6 +137,10 @@ test("Kilo exchanges its own grant and simultaneous requests share a single rota
   await local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`)
   const grant = await login.callback()
   assert.equal(grant.type, "success")
+  const creditLogin = await plugin.auth.methods.find((method) => method.type === "oauth").authorize()
+  const creditUrl = new URL(creditLogin.url)
+  await local(`${creditUrl.searchParams.get("redirect_uri")}?state=${creditUrl.searchParams.get("state")}&code=credits`)
+  assert.deepEqual(await creditLogin.callback(), { type: "success", key: "tk_test_kilo" })
   let current = { ...grant, type: "oauth", expires: 0 }
   const read = async () => current
   const save = async (next) => { current = next }

@@ -713,9 +713,9 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
           label: SIGN_IN,
           async authorize() {
             const { url, instructions, callback } = await authorizeSubscription(app)
-            const result = callback.then(({ access, refresh, expires }) => ({
-              type: "success" as const, access, refresh, expires,
-            }), () => ({ type: "failed" as const }))
+            const result = callback.then(({ access, refresh, expires }) => refresh
+              ? { type: "success" as const, access, refresh, expires }
+              : { type: "success" as const, key: access }, () => ({ type: "failed" as const }))
             return { url, instructions, method: "auto", callback: () => result }
           },
         },
@@ -768,6 +768,7 @@ const plugin: PluginV2 & PluginModule = {
           integrationID: PROVIDER_ID,
           method: { type: "oauth", id: SUBSCRIPTION_METHOD, label: SIGN_IN },
           authorize: () => authorizeSubscription(app),
+          label: (saved) => saved.refresh ? "Tinfoil subscription" : "Tinfoil API credits",
           refresh: (current) => refreshSubscription(current, app),
         })
       })
