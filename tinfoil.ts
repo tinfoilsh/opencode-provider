@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { authorizeSubscription, isExpiredTokenResponse, PROVIDER_ID, refreshSubscription, subscriptionAccess, SUBSCRIPTION_METHOD } from "./subscription.ts"
+import { authorizeSubscription, PROVIDER_ID, refreshSubscription, subscriptionAccess, subscriptionFetch, SUBSCRIPTION_METHOD } from "./subscription.ts"
 
 /**
  * Tinfoil provider for opencode.
@@ -679,24 +679,11 @@ export const TinfoilProvider: Plugin = async ({ client }) => {
   )
   const app = detectApp()
   let access: ReturnType<typeof subscriptionAccess> | undefined
-  const guardedFetch: typeof fetch = async (input, init) => {
-    if (!access) return provider.guardedFetch(input, init)
-    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
-    const resolveToken = async (force = false) => {
-      try {
-        return await access!(force)
-      } catch (error) {
-        throw new Error(`${BLOCKED_REQUEST} ${sentence(errorMessage(error))}`, { cause: error })
-      }
-    }
-    headers.set("Authorization", `Bearer ${await resolveToken()}`)
-    const response = await provider.guardedFetch(input, { ...init, headers })
-    if (!(input instanceof Request) && !(init?.body instanceof ReadableStream) && await isExpiredTokenResponse(response)) {
-      headers.set("Authorization", `Bearer ${await resolveToken(true)}`)
-      return provider.guardedFetch(input, { ...init, headers })
-    }
-    return response
-  }
+  const guardedFetch = subscriptionFetch(
+    provider.guardedFetch,
+    () => access,
+    (error) => new Error(`${BLOCKED_REQUEST} ${sentence(errorMessage(error))}`, { cause: error }),
+  )
   return {
     // auth.loader is skipped for environment-only credentials. Install in
     // config as well so every Tinfoil request passes through the same guard.

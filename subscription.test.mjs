@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { authorizeSubscription, isExpiredTokenResponse, refreshSubscription, subscriptionAccess } from "./subscription.ts"
+import { authorizeSubscription, isExpiredTokenResponse, refreshSubscription, subscriptionAccess, subscriptionFetch } from "./subscription.ts"
 
 function accessToken(sub) {
   return `header.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.signature`
@@ -263,11 +263,13 @@ test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process",
       token_type: "Bearer", expires_in: 900,
     })
   })
+  const beforeGrant = Date.now()
   await local(`${url.searchParams.get("redirect_uri")}?state=${url.searchParams.get("state")}&code=grant`)
   const grant = await login.callback
+  const afterGrant = Date.now()
   const rotated = await registered.refresh(grant)
   assert.equal(grant.methodID, registered.method.id)
-  assert.ok(grant.expires <= Date.now() + 840_000 && grant.expires > Date.now() + 830_000)
+  assert.ok(grant.expires >= beforeGrant + 840_000 && grant.expires <= afterGrant + 840_000)
   assert.equal(rotated.methodID, registered.method.id)
   assert.equal(rotated.refresh, "refresh-2")
   assert.equal(forms.length, 2)
@@ -276,7 +278,7 @@ test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process",
   assert.equal(forms.length, 3)
 })
 
-test("forced renewal rotates an unexpired subscription token after token_expired", async (t) => {
+test("guarded fetch refreshes an unexpired subscription token once on 401 token_expired and retries", async (t) => {
   assert.equal(await isExpiredTokenResponse(Response.json({ error: { code: "token_expired" } }, { status: 401 })), true)
   assert.equal(await isExpiredTokenResponse(Response.json({ error: { code: "invalid_api_key" } }, { status: 401 })), false)
   assert.equal(await isExpiredTokenResponse(Response.json({ error: { code: "token_expired" } }, { status: 429 })), false)
@@ -289,12 +291,36 @@ test("forced renewal rotates an unexpired subscription token after token_expired
     if (previousXdg === undefined) delete process.env.XDG_DATA_HOME
     else process.env.XDG_DATA_HOME = previousXdg
   })
-  let current = { type: "oauth", access: accessToken("user"), refresh: "refresh-1", expires: Date.now() + 600_000 }
-  t.mock.method(globalThis, "fetch", async () => Response.json({
-    access_token: `${accessToken("user")}-fresh`, refresh_token: "refresh-2", token_type: "Bearer", expires_in: 900,
-  }))
+  const initialAccess = accessToken("user")
+  const freshAccess = `${initialAccess}-fresh`
+  let current = { type: "oauth", access: initialAccess, refresh: "refresh-1", expires: Date.now() + 600_000 }
+  const tokenCalls = []
+  t.mock.method(globalThis, "fetch", async (endpoint, init) => {
+    assert.equal(String(endpoint), "https://api.tinfoil.sh/oauth/token")
+    tokenCalls.push(new URLSearchParams(init.body).get("refresh_token"))
+    return Response.json({
+      access_token: freshAccess, refresh_token: "refresh-2", token_type: "Bearer", expires_in: 900,
+    })
+  })
   const access = subscriptionAccess("opencode", async () => current, async (next) => { current = next })
-  assert.equal(await access(), accessToken("user"))
-  assert.equal(await access(true), `${accessToken("user")}-fresh`)
+  const seenAuth = []
+  const send = async (_input, init) => {
+    const auth = new Headers(init?.headers).get("Authorization")
+    seenAuth.push(auth)
+    if (seenAuth.length === 1) {
+      return Response.json({ error: { type: "authentication_error", code: "token_expired", message: "Access token expired." } }, { status: 401 })
+    }
+    return Response.json({ id: "ok" }, { status: 200 })
+  }
+  const guarded = subscriptionFetch(send, () => access, (error) => new Error(String(error)))
+  const response = await guarded("https://inference.tinfoil.sh/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "gpt-oss-120b", messages: [] }),
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { id: "ok" })
+  assert.deepEqual(seenAuth, [`Bearer ${initialAccess}`, `Bearer ${freshAccess}`])
+  assert.deepEqual(tokenCalls, ["refresh-1"])
   assert.equal(current.refresh, "refresh-2")
 })

@@ -305,3 +305,29 @@ export function subscriptionAccess(
     return renewed.access
   }
 }
+
+export function subscriptionFetch(
+  send: typeof fetch,
+  resolveAccess: () => ReturnType<typeof subscriptionAccess> | undefined,
+  mapAccessError: (error: unknown) => Error,
+): typeof fetch {
+  return async (input, init) => {
+    const access = resolveAccess()
+    if (!access) return send(input, init)
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const resolveToken = async (force = false) => {
+      try {
+        return await access(force)
+      } catch (error) {
+        throw mapAccessError(error)
+      }
+    }
+    headers.set("Authorization", `Bearer ${await resolveToken()}`)
+    const response = await send(input, { ...init, headers })
+    if (!(input instanceof Request) && !(init?.body instanceof ReadableStream) && await isExpiredTokenResponse(response)) {
+      headers.set("Authorization", `Bearer ${await resolveToken(true)}`)
+      return send(input, { ...init, headers })
+    }
+    return response
+  }
+}
