@@ -23,7 +23,9 @@ const CALLBACK = "/oauth/callback"
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 const TOKEN_TIMEOUT_MS = 15_000
 const MS_PER_SECOND = 1000
+const HTTP_UNAUTHORIZED = 401
 const HTTP_TOO_MANY_REQUESTS = 429
+const TOKEN_EXPIRED_CODE = "token_expired"
 const SECONDS_PER_MINUTE = 60
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
@@ -35,6 +37,14 @@ const BILLING_CHOICE = "choose"
 const CREDIT_BILLING = "api_credits"
 const API_KEY_PREFIX = "tk_"
 const NO_EXPIRATION = Date.parse("9999-12-31T23:59:59Z")
+const EXPIRY_HEADROOM_MS = SECONDS_PER_MINUTE * MS_PER_SECOND
+const refreshes = new Map<string, Promise<Credential.OAuth>>()
+
+function subscriptionExpiry(expiresInSeconds: number): number {
+  const lifetimeMs = expiresInSeconds * MS_PER_SECOND
+  const headroomMs = Math.min(EXPIRY_HEADROOM_MS, Math.floor(lifetimeMs / 2))
+  return Date.now() + lifetimeMs - headroomMs
+}
 
 function loginCredential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
   if (tokens.billing !== CREDIT_BILLING) return credential(tokens)
@@ -57,7 +67,7 @@ function credential(tokens: oauth.TokenEndpointResponse): Credential.OAuth {
     methodID: SUBSCRIPTION_METHOD,
     access: tokens.access_token,
     refresh: tokens.refresh_token,
-    expires: Date.now() + tokens.expires_in * MS_PER_SECOND,
+    expires: subscriptionExpiry(tokens.expires_in),
   }
 }
 
@@ -111,18 +121,36 @@ async function checkAllowance(response: Response) {
   throw new AllowanceError(`Tinfoil subscription usage limit reached. Resets ${when}. Check your allowance in Billing.`)
 }
 
+export async function isExpiredTokenResponse(response: Response): Promise<boolean> {
+  if (response.status !== HTTP_UNAUTHORIZED) return false
+  try {
+    const body = (await response.clone().json()) as { error?: { code?: unknown } } | null
+    return body?.error?.code === TOKEN_EXPIRED_CODE
+  } catch {
+    return false
+  }
+}
+
 export async function refreshSubscription(current: Grant, app: App = "opencode") {
   if (!current.refresh) throw new Error("Tinfoil API key expired. Sign in to Tinfoil again.")
-  const client = CLIENTS[app]
-  const response = await oauth.refreshTokenGrantRequest(SERVER, client, oauth.None(), current.refresh, {
-    signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
-  })
-  try {
-    return credential(await oauth.processRefreshTokenResponse(SERVER, client, await checkAllowance(response)))
-  } catch (error) {
-    if (!(error instanceof oauth.ResponseBodyError)) throw error
-    throw new Error(`Tinfoil sign-in ended (${error.error}). Sign in to Tinfoil again.`, { cause: error })
+  const key = `${app}:${current.refresh}`
+  let pending = refreshes.get(key)
+  if (!pending) {
+    const client = CLIENTS[app]
+    pending = (async () => {
+      const response = await oauth.refreshTokenGrantRequest(SERVER, client, oauth.None(), current.refresh, {
+        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+      })
+      try {
+        return credential(await oauth.processRefreshTokenResponse(SERVER, client, await checkAllowance(response)))
+      } catch (error) {
+        if (!(error instanceof oauth.ResponseBodyError)) throw error
+        throw new Error(`Tinfoil sign-in ended (${error.error}). Sign in to Tinfoil again.`, { cause: error })
+      }
+    })().finally(() => refreshes.delete(key))
+    refreshes.set(key, pending)
   }
+  return pending
 }
 
 export async function authorizeSubscription(app: App = "opencode") {
@@ -262,10 +290,10 @@ export function subscriptionAccess(
   read: () => Promise<Grant | undefined>,
   save: (grant: Grant) => Promise<void>,
 ) {
-  return async () => {
+  return async (force = false) => {
     const current = await read()
     if (!current) throw new Error("Tinfoil is no longer connected.")
-    if (current.expires > Date.now() + RENEW_BEFORE_MS) return current.access
+    if ((!force || !current.refresh) && current.expires > Date.now() + RENEW_BEFORE_MS) return current.access
     const key = current.refresh
     let rotation = rotations.get(key)
     if (!rotation) {

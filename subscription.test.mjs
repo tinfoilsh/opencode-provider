@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { authorizeSubscription, refreshSubscription, subscriptionAccess } from "./subscription.ts"
+import { authorizeSubscription, isExpiredTokenResponse, refreshSubscription, subscriptionAccess } from "./subscription.ts"
 
 function accessToken(sub) {
   return `header.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.signature`
@@ -267,7 +267,34 @@ test("OpenCode 2 setup uses the Kilo client when KILO_PID matches this process",
   const grant = await login.callback
   const rotated = await registered.refresh(grant)
   assert.equal(grant.methodID, registered.method.id)
+  assert.ok(grant.expires <= Date.now() + 840_000 && grant.expires > Date.now() + 830_000)
   assert.equal(rotated.methodID, registered.method.id)
   assert.equal(rotated.refresh, "refresh-2")
   assert.equal(forms.length, 2)
+  const shared = await Promise.all([registered.refresh(rotated), registered.refresh(rotated)])
+  assert.deepEqual(shared[0], shared[1])
+  assert.equal(forms.length, 3)
+})
+
+test("forced renewal rotates an unexpired subscription token after token_expired", async (t) => {
+  assert.equal(await isExpiredTokenResponse(Response.json({ error: { code: "token_expired" } }, { status: 401 })), true)
+  assert.equal(await isExpiredTokenResponse(Response.json({ error: { code: "invalid_api_key" } }, { status: 401 })), false)
+  assert.equal(await isExpiredTokenResponse(Response.json({ error: { code: "token_expired" } }, { status: 429 })), false)
+
+  const dir = await mkdtemp(join(tmpdir(), "subscription-force-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const previousXdg = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = dir
+  t.after(() => {
+    if (previousXdg === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = previousXdg
+  })
+  let current = { type: "oauth", access: accessToken("user"), refresh: "refresh-1", expires: Date.now() + 600_000 }
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    access_token: `${accessToken("user")}-fresh`, refresh_token: "refresh-2", token_type: "Bearer", expires_in: 900,
+  }))
+  const access = subscriptionAccess("opencode", async () => current, async (next) => { current = next })
+  assert.equal(await access(), accessToken("user"))
+  assert.equal(await access(true), `${accessToken("user")}-fresh`)
+  assert.equal(current.refresh, "refresh-2")
 })
