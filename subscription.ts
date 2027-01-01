@@ -290,10 +290,12 @@ export function subscriptionAccess(
   read: () => Promise<Grant | undefined>,
   save: (grant: Grant) => Promise<void>,
 ) {
-  return async (force = false) => {
+  return async (rejected?: string) => {
     const current = await read()
     if (!current) throw new Error("Tinfoil is no longer connected.")
-    if ((!force || !current.refresh) && current.expires > Date.now() + RENEW_BEFORE_MS) return current.access
+    if ((!rejected || current.access !== rejected || !current.refresh) && current.expires > Date.now() + RENEW_BEFORE_MS) {
+      return current.access
+    }
     const key = current.refresh
     let rotation = rotations.get(key)
     if (!rotation) {
@@ -315,17 +317,18 @@ export function subscriptionFetch(
     const access = resolveAccess()
     if (!access) return send(input, init)
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
-    const resolveToken = async (force = false) => {
+    const resolveToken = async (rejected?: string) => {
       try {
-        return await access(force)
+        return await access(rejected)
       } catch (error) {
         throw mapAccessError(error)
       }
     }
-    headers.set("Authorization", `Bearer ${await resolveToken()}`)
+    const token = await resolveToken()
+    headers.set("Authorization", `Bearer ${token}`)
     const response = await send(input, { ...init, headers })
     if (!(input instanceof Request) && !(init?.body instanceof ReadableStream) && await isExpiredTokenResponse(response)) {
-      headers.set("Authorization", `Bearer ${await resolveToken(true)}`)
+      headers.set("Authorization", `Bearer ${await resolveToken(token)}`)
       return send(input, { ...init, headers })
     }
     return response

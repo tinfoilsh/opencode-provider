@@ -299,28 +299,44 @@ test("guarded fetch refreshes an unexpired subscription token once on 401 token_
     assert.equal(String(endpoint), "https://api.tinfoil.sh/oauth/token")
     tokenCalls.push(new URLSearchParams(init.body).get("refresh_token"))
     return Response.json({
-      access_token: freshAccess, refresh_token: "refresh-2", token_type: "Bearer", expires_in: 900,
+      access_token: tokenCalls.length === 1 ? freshAccess : `${freshAccess}-${tokenCalls.length}`,
+      refresh_token: `refresh-${tokenCalls.length + 1}`,
+      token_type: "Bearer",
+      expires_in: 900,
     })
   })
   const access = subscriptionAccess("opencode", async () => current, async (next) => { current = next })
   const seenAuth = []
+  let releaseSecond401
+  const firstRetried = new Promise((resolve) => { releaseSecond401 = resolve })
+  let callIndex = 0
   const send = async (_input, init) => {
+    const index = ++callIndex
     const auth = new Headers(init?.headers).get("Authorization")
     seenAuth.push(auth)
-    if (seenAuth.length === 1) {
+    if (auth === `Bearer ${initialAccess}`) {
+      if (index === 2) await firstRetried
       return Response.json({ error: { type: "authentication_error", code: "token_expired", message: "Access token expired." } }, { status: 401 })
     }
+    releaseSecond401()
     return Response.json({ id: "ok" }, { status: 200 })
   }
   const guarded = subscriptionFetch(send, () => access, (error) => new Error(String(error)))
-  const response = await guarded("https://inference.tinfoil.sh/v1/chat/completions", {
+  const requestInit = {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model: "gpt-oss-120b", messages: [] }),
-  })
-  assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { id: "ok" })
-  assert.deepEqual(seenAuth, [`Bearer ${initialAccess}`, `Bearer ${freshAccess}`])
+  }
+  const [first, second] = await Promise.all([
+    guarded("https://inference.tinfoil.sh/v1/chat/completions", requestInit),
+    guarded("https://inference.tinfoil.sh/v1/chat/completions", requestInit),
+  ])
+  assert.equal(first.status, 200)
+  assert.equal(second.status, 200)
+  assert.deepEqual(await first.json(), { id: "ok" })
+  assert.deepEqual(await second.json(), { id: "ok" })
+  assert.deepEqual(seenAuth.filter((auth) => auth === `Bearer ${initialAccess}`).length, 2)
+  assert.deepEqual(seenAuth.filter((auth) => auth === `Bearer ${freshAccess}`).length, 2)
   assert.deepEqual(tokenCalls, ["refresh-1"])
   assert.equal(current.refresh, "refresh-2")
 })
